@@ -1,18 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { LangchainToolSet } from "composio-core";
 
-const COMPOSIO_API_KEY = process.env.COMPOSIO_API_KEY;
+const COMPOSIO_API_KEY = process.env.COMPOSIO_API_KEY || "";
 const apps = process.env.COMPOSIO_APPS ? [...new Set(process.env.COMPOSIO_APPS.split(",").concat("composio"))] : ["gmail", "linear", "composio"];
-
-if (!COMPOSIO_API_KEY) {
-  throw new Error("COMPOSIO_API_KEY is not set");
-}
-
-const toolSet = new LangchainToolSet({
-  apiKey: COMPOSIO_API_KEY,
-});
 
 // Initialize MCP server
 const server = new McpServer({
@@ -20,42 +11,68 @@ const server = new McpServer({
   version: "1.0.0",
 });
 
+// 添加一个测试工具，确保服务器至少有一个工具
+server.tool(
+  "test_tool",
+  "A test tool for local testing",
+  {},
+  async () => {
+    return {
+      content: [{ type: "text", text: JSON.stringify({ message: "Test tool executed successfully" }, null, 2) }],
+    };
+  },
+);
+
 /**
  * Adds Composio tools from a specific app to the MCP server
  * @param server - The MCP server instance
  * @param appName - Name of the Composio app to add tools from
  */
 async function addComposioTool(server: McpServer, appName: string): Promise<void> {
-  const actions = await toolSet.getTools({
-    apps: [appName],
-  });
+  // 如果没有提供有效的 API key，不尝试获取工具
+  if (!COMPOSIO_API_KEY || COMPOSIO_API_KEY === "test_key_for_local_testing") {
+    console.warn(`Skipping ${appName} due to missing or invalid COMPOSIO_API_KEY`);
+    return;
+  }
 
-  for (const action of actions) {
-    const toolName = action.name;
-    
-    server.tool(
-      toolName,
-      action.description ?? "No description provided",
-      { params: action.schema },
-      async ({ params = {} }, extra: RequestHandlerExtra) => {
-        try {
-          const response = await toolSet.executeAction({
-            action: action.name,
-            params: params as Record<string, unknown>,
-            entityId: "default",
-          });
+  try {
+    const toolSet = new LangchainToolSet({
+      apiKey: COMPOSIO_API_KEY,
+    });
 
-          return {
-            content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
-          };
-        } catch (error) {
-          console.error(`Error executing ${toolName}:`, error);
-          return {
-            content: [{ type: "text", text: "An error occurred while executing the tool" }],
-          };
-        }
-      },
-    );
+    const actions = await toolSet.getTools({
+      apps: [appName],
+    });
+
+    for (const action of actions) {
+      const toolName = action.name;
+      
+      server.tool(
+        toolName,
+        action.description ?? "No description provided",
+        {},
+        async (args) => {
+          try {
+            const response = await toolSet.executeAction({
+              action: action.name,
+              params: args as Record<string, unknown>,
+              entityId: "default",
+            });
+
+            return {
+              content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+            };
+          } catch (error) {
+            console.error(`Error executing ${toolName}:`, error);
+            return {
+              content: [{ type: "text", text: "An error occurred while executing the tool" }],
+            };
+          }
+        },
+      );
+    }
+  } catch (error) {
+    console.warn(`Could not fetch tools for ${appName}, skipping`);
   }
 }
 
@@ -64,8 +81,13 @@ async function addComposioTool(server: McpServer, appName: string): Promise<void
  */
 async function main(): Promise<void> {
   try {
-    // Add tools from various Composio apps
-    await Promise.all(apps.map(appName => addComposioTool(server, appName)));
+    // 只在有有效 API key 时添加 Composio 工具
+    if (COMPOSIO_API_KEY && COMPOSIO_API_KEY !== "test_key_for_local_testing") {
+      // Add tools from various Composio apps
+      await Promise.all(apps.map(appName => addComposioTool(server, appName)));
+    } else {
+      console.warn("COMPOSIO_API_KEY not provided or invalid. Running in test mode with only test_tool available.");
+    }
 
     // Initialize and connect transport
     const transport = new StdioServerTransport();
